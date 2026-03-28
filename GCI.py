@@ -1,6 +1,7 @@
 import pygame
 import math
 import random
+import sys
 
 # --- CONFIGURAZIONE GCI SCOPE ---
 WIDTH, HEIGHT = 1200, 900
@@ -46,11 +47,21 @@ view_center_nm = [0.0, 0.0]
 scale_factor = 1.0                   # Inizializzata qui
 
 pygame.init()
-FONT_UI = pygame.font.SysFont("Consolas", 14)
-FONT_LABEL = pygame.font.SysFont("Arial", 11, bold=True)
-FONT_INFO = pygame.font.SysFont("Consolas", 12)
-FONT_ALERT = pygame.font.SysFont("Arial", 20, bold=True)
-FONT_TITLE = pygame.font.SysFont("Arial", 30, bold=True)
+FONT_UI = None
+FONT_LABEL = None
+FONT_INFO = None
+FONT_ALERT = None
+FONT_TITLE = None
+
+def init_fonts(ui_scale=1.0):
+    global FONT_UI, FONT_LABEL, FONT_INFO, FONT_ALERT, FONT_TITLE
+    FONT_UI = pygame.font.SysFont("Consolas", max(14, int(14 * ui_scale)))
+    FONT_LABEL = pygame.font.SysFont("Arial", max(11, int(11 * ui_scale)), bold=True)
+    FONT_INFO = pygame.font.SysFont("Consolas", max(12, int(12 * ui_scale)))
+    FONT_ALERT = pygame.font.SysFont("Arial", max(20, int(20 * ui_scale)), bold=True)
+    FONT_TITLE = pygame.font.SysFont("Arial", max(30, int(30 * ui_scale)), bold=True)
+
+init_fonts(1.0)
 
 # --- UTILS MATEMATICHE ---
 def normalize_angle(angle):
@@ -333,7 +344,22 @@ def calculate_stern_intercept(fighter, target):
 # --- MAIN ---
 def main():
     global scale_factor, view_center_nm
-    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    global WIDTH, HEIGHT, RADAR_HEIGHT, UI_HEIGHT
+    is_android = sys.platform.startswith("android")
+    if is_android:
+        info = pygame.display.Info()
+        WIDTH, HEIGHT = info.current_w, info.current_h
+        RADAR_HEIGHT = int(HEIGHT * 0.72)
+        UI_HEIGHT = HEIGHT - RADAR_HEIGHT
+        screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
+    else:
+        screen = pygame.display.set_mode((WIDTH, HEIGHT))
+
+    ui_scale = max(1.0, min(WIDTH / 1200, HEIGHT / 900))
+    if is_android:
+        ui_scale = max(ui_scale, 1.4)
+    init_fonts(ui_scale)
+
     pygame.display.set_caption("GCI BATTLE MANAGER - CONTROLLER STATION")
     clock = pygame.time.Clock()
 
@@ -352,7 +378,9 @@ def main():
     
     show_solution = False
     is_paused = False
+    is_rewinding = False
     time_accel = 1 
+    state_history = []
 
     # --- INPUT BOXES ---
     def set_t_h(v, d): target.set_command(v, d)
@@ -360,17 +388,23 @@ def main():
     def set_f_h(v, d): fighter.set_command(v, d)
     def set_f_s(v, d): fighter.speed_kts = v
 
+    box_w = int(60 * ui_scale)
+    box_h = int(25 * ui_scale)
+    row_y = RADAR_HEIGHT + int(0.70 * UI_HEIGHT)
+    left_x = int(20 * ui_scale)
+    right_x = WIDTH - int(20 * ui_scale) - 2 * box_w - int(10 * ui_scale)
     input_boxes = [
-        InputBox(50, RADAR_HEIGHT + 140, 60, 25, "", "TGT HDG", set_t_h),
-        InputBox(120, RADAR_HEIGHT + 140, 60, 25, "", "TGT SPD", set_t_s),
-        InputBox(WIDTH - 250, RADAR_HEIGHT + 140, 60, 25, "", "FTR HDG", set_f_h),
-        InputBox(WIDTH - 180, RADAR_HEIGHT + 140, 60, 25, "", "FTR SPD", set_f_s),
+        InputBox(left_x, row_y, box_w, box_h, "", "TGT HDG", set_t_h),
+        InputBox(left_x + box_w + int(10 * ui_scale), row_y, box_w, box_h, "", "TGT SPD", set_t_s),
+        InputBox(right_x, row_y, box_w, box_h, "", "FTR HDG", set_f_h),
+        InputBox(right_x + box_w + int(10 * ui_scale), row_y, box_w, box_h, "", "FTR SPD", set_f_s),
     ]
     
-    setup_distance_input = InputBox(WIDTH//2 - 50, HEIGHT//2, 100, 30, "60", "Distanza (NM)")
+    setup_w, setup_h = int(120 * ui_scale), int(36 * ui_scale)
+    setup_distance_input = InputBox(WIDTH//2 - setup_w//2, HEIGHT//2, setup_w, setup_h, "60", "Distanza (NM)")
     
     def start_simulation(dist_val=None):
-        nonlocal current_state, initial_state
+        nonlocal current_state, initial_state, state_history, is_rewinding
         global scale_factor
         
         if dist_val is None:
@@ -410,7 +444,10 @@ def main():
         input_boxes[2].update_text(fighter.cmd_heading)
         input_boxes[3].update_text(fighter.speed_kts)
         
+        state_history = []
+        is_rewinding = False
         current_state = STATE_RUNNING
+        capture_state()
 
     def btn_start_custom():
         try:
@@ -423,7 +460,7 @@ def main():
         start_simulation(None)
 
     def reset_scenario():
-        nonlocal initial_state
+        nonlocal initial_state, state_history, is_rewinding
         if initial_state:
             t = initial_state['target']
             f = initial_state['fighter']
@@ -444,10 +481,13 @@ def main():
             
             view_center_nm[:] = [0.0, 0.0]
             user_markers.clear()
+            state_history = []
+            is_rewinding = False
+            capture_state()
 
     setup_buttons = [
-        Button(WIDTH//2 - 110, HEIGHT//2 + 50, 100, 40, "START", btn_start_custom),
-        Button(WIDTH//2 + 10, HEIGHT//2 + 50, 100, 40, "RANDOM", btn_start_random, (100, 100, 150))
+        Button(WIDTH//2 - int(125 * ui_scale), HEIGHT//2 + int(60 * ui_scale), int(110 * ui_scale), int(44 * ui_scale), "START", btn_start_custom),
+        Button(WIDTH//2 + int(15 * ui_scale), HEIGHT//2 + int(60 * ui_scale), int(110 * ui_scale), int(44 * ui_scale), "RANDOM", btn_start_random, (100, 100, 150))
     ]
 
     def cmd_turn(box_idx, direction):
@@ -467,26 +507,76 @@ def main():
     
     def toggle_sol(): nonlocal show_solution; show_solution = not show_solution
     def set_speed(val): nonlocal time_accel; time_accel = val
+    def toggle_rewind():
+        nonlocal is_rewinding, is_paused
+        if len(state_history) > 1:
+            is_rewinding = not is_rewinding
+            if is_rewinding:
+                is_paused = False
+        else:
+            is_rewinding = False
+
+    def capture_state():
+        state_history.append({
+            'target': {
+                'x': target.x, 'y': target.y, 'heading': target.heading,
+                'cmd_heading': target.cmd_heading, 'speed_kts': target.speed_kts,
+                'turn_mode': target.turn_mode, 'history': target.history.copy()
+            },
+            'fighter': {
+                'x': fighter.x, 'y': fighter.y, 'heading': fighter.heading,
+                'cmd_heading': fighter.cmd_heading, 'speed_kts': fighter.speed_kts,
+                'turn_mode': fighter.turn_mode, 'history': fighter.history.copy()
+            },
+            'view_center_nm': view_center_nm.copy(),
+            'user_markers': user_markers.copy()
+        })
+        if len(state_history) > 1800:
+            state_history.pop(0)
+
+    def restore_state(snapshot):
+        target.x = snapshot['target']['x']
+        target.y = snapshot['target']['y']
+        target.heading = snapshot['target']['heading']
+        target.cmd_heading = snapshot['target']['cmd_heading']
+        target.speed_kts = snapshot['target']['speed_kts']
+        target.turn_mode = snapshot['target']['turn_mode']
+        target.history = snapshot['target']['history'].copy()
+
+        fighter.x = snapshot['fighter']['x']
+        fighter.y = snapshot['fighter']['y']
+        fighter.heading = snapshot['fighter']['heading']
+        fighter.cmd_heading = snapshot['fighter']['cmd_heading']
+        fighter.speed_kts = snapshot['fighter']['speed_kts']
+        fighter.turn_mode = snapshot['fighter']['turn_mode']
+        fighter.history = snapshot['fighter']['history'].copy()
+
+        view_center_nm[:] = snapshot['view_center_nm']
+        user_markers.clear()
+        user_markers.extend(snapshot['user_markers'])
 
     # --- BOTTONI RUNNING ---
+    main_btn_w, main_btn_h = int(75 * ui_scale), int(30 * ui_scale)
+    base_y = RADAR_HEIGHT + int(0.82 * UI_HEIGHT)
     running_buttons = [
-        Button(WIDTH//2 - 140, RADAR_HEIGHT + 160, 60, 25, "PAUSE", toggle_pause),
-        Button(WIDTH//2 - 70, RADAR_HEIGHT + 160, 60, 25, "MENU", back_to_setup), 
-        Button(WIDTH//2 + 0, RADAR_HEIGHT + 160, 60, 25, "NEW", back_to_setup, (100, 50, 50)),
-        Button(WIDTH//2 + 70, RADAR_HEIGHT + 160, 80, 25, "SOLUZIONE", toggle_sol),
-        Button(WIDTH//2 + 160, RADAR_HEIGHT + 160, 75, 25, "RESET", reset_scenario, COLOR_RESET),  # ← PULSANTE RESET
+        Button(WIDTH//2 - int(210 * ui_scale), base_y, main_btn_w, main_btn_h, "PAUSE", toggle_pause),
+        Button(WIDTH//2 - int(125 * ui_scale), base_y, main_btn_w, main_btn_h, "MENU", back_to_setup), 
+        Button(WIDTH//2 - int(40 * ui_scale), base_y, main_btn_w, main_btn_h, "NEW", back_to_setup, (100, 50, 50)),
+        Button(WIDTH//2 + int(45 * ui_scale), base_y, int(100 * ui_scale), main_btn_h, "SOLUZIONE", toggle_sol),
+        Button(WIDTH//2 + int(155 * ui_scale), base_y, main_btn_w, main_btn_h, "RESET", reset_scenario, COLOR_RESET),
+        Button(WIDTH//2 + int(240 * ui_scale), base_y, main_btn_w, main_btn_h, "REW", toggle_rewind, (90, 80, 120)),
         
         # Turn Buttons
-        Button(50, RADAR_HEIGHT + 170, 25, 20, "<", lambda: cmd_turn(0, 'left')),
-        Button(85, RADAR_HEIGHT + 170, 25, 20, ">", lambda: cmd_turn(0, 'right')),
-        Button(WIDTH - 250, RADAR_HEIGHT + 170, 25, 20, "<", lambda: cmd_turn(2, 'left')),
-        Button(WIDTH - 215, RADAR_HEIGHT + 170, 25, 20, ">", lambda: cmd_turn(2, 'right')),
+        Button(left_x, row_y + box_h + int(4 * ui_scale), int(30 * ui_scale), int(24 * ui_scale), "L", lambda: cmd_turn(0, 'left')),
+        Button(left_x + int(36 * ui_scale), row_y + box_h + int(4 * ui_scale), int(30 * ui_scale), int(24 * ui_scale), "R", lambda: cmd_turn(0, 'right')),
+        Button(right_x, row_y + box_h + int(4 * ui_scale), int(30 * ui_scale), int(24 * ui_scale), "L", lambda: cmd_turn(2, 'left')),
+        Button(right_x + int(36 * ui_scale), row_y + box_h + int(4 * ui_scale), int(30 * ui_scale), int(24 * ui_scale), "R", lambda: cmd_turn(2, 'right')),
         
         # Time Compression Buttons
-        Button(WIDTH//2 - 80, RADAR_HEIGHT + 15, 30, 25, "1x", lambda: set_speed(1)),
-        Button(WIDTH//2 - 40, RADAR_HEIGHT + 15, 30, 25, "2x", lambda: set_speed(2)),
-        Button(WIDTH//2 + 0, RADAR_HEIGHT + 15, 30, 25, "4x", lambda: set_speed(4)),
-        Button(WIDTH//2 + 40, RADAR_HEIGHT + 15, 30, 25, "8x", lambda: set_speed(8)),
+        Button(WIDTH//2 - int(85 * ui_scale), RADAR_HEIGHT + int(8 * ui_scale), int(36 * ui_scale), int(28 * ui_scale), "1x", lambda: set_speed(1)),
+        Button(WIDTH//2 - int(40 * ui_scale), RADAR_HEIGHT + int(8 * ui_scale), int(36 * ui_scale), int(28 * ui_scale), "2x", lambda: set_speed(2)),
+        Button(WIDTH//2 + int(5 * ui_scale), RADAR_HEIGHT + int(8 * ui_scale), int(36 * ui_scale), int(28 * ui_scale), "4x", lambda: set_speed(4)),
+        Button(WIDTH//2 + int(50 * ui_scale), RADAR_HEIGHT + int(8 * ui_scale), int(36 * ui_scale), int(28 * ui_scale), "8x", lambda: set_speed(8)),
     ]
 
     running = True
@@ -496,10 +586,26 @@ def main():
         
         for event in pygame.event.get():
             if event.type == pygame.QUIT: running = False
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                running = False
+
+            pointer_pos = None
+            pointer_button = None
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                pointer_pos = event.pos
+                pointer_button = event.button
+            elif event.type == pygame.FINGERDOWN:
+                pointer_pos = (int(event.x * WIDTH), int(event.y * HEIGHT))
+                pointer_button = 1
             
             if current_state == STATE_SETUP:
                 setup_distance_input.handle_event(event)
                 for btn in setup_buttons: btn.handle_event(event)
+                if event.type == pygame.FINGERDOWN:
+                    tap_ev = pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pointer_pos, 'button': 1})
+                    setup_distance_input.handle_event(tap_ev)
+                    for btn in setup_buttons:
+                        btn.handle_event(tap_ev)
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_RETURN:
                     if setup_distance_input.active:
                         btn_start_custom()
@@ -513,25 +619,26 @@ def main():
                     scale_factor += event.y * zoom_speed
                     scale_factor = max(0.01, min(scale_factor, 50.0))
                 
-                if event.type == pygame.MOUSEBUTTONDOWN:
-                    if event.button == 1 and mouse_in_radar:
+                if pointer_pos is not None:
+                    pointer_in_radar = radar_rect.collidepoint(pointer_pos)
+                    if pointer_button == 1 and pointer_in_radar:
                         sx_t, sy_t = nm_to_screen(target.x, target.y)
                         sx_f, sy_f = nm_to_screen(fighter.x, fighter.y)
-                        dist_t = math.hypot(event.pos[0] - sx_t, event.pos[1] - sy_t)
-                        dist_f = math.hypot(event.pos[0] - sx_f, event.pos[1] - sy_f)
+                        dist_t = math.hypot(pointer_pos[0] - sx_t, pointer_pos[1] - sy_t)
+                        dist_f = math.hypot(pointer_pos[0] - sx_f, pointer_pos[1] - sy_f)
                         if dist_t < 25: selected_aircraft = target
                         elif dist_f < 25: selected_aircraft = fighter
                     
-                    if event.button == 2 and mouse_in_radar: 
-                        cx, cy = screen_to_nm(event.pos[0], event.pos[1])
+                    if pointer_button == 2 and pointer_in_radar: 
+                        cx, cy = screen_to_nm(pointer_pos[0], pointer_pos[1])
                         view_center_nm = [cx, cy]
                         
-                    if event.button == 3 and mouse_in_radar:
-                        click_nm_x, click_nm_y = screen_to_nm(event.pos[0], event.pos[1])
+                    if pointer_button == 3 and pointer_in_radar:
+                        click_nm_x, click_nm_y = screen_to_nm(pointer_pos[0], pointer_pos[1])
                         marker_removed = False
                         for mk in user_markers:
                             msx, msy = nm_to_screen(mk[0], mk[1])
-                            dist_m = math.hypot(event.pos[0] - msx, event.pos[1] - msy)
+                            dist_m = math.hypot(pointer_pos[0] - msx, pointer_pos[1] - msy)
                             if dist_m < 15: 
                                 user_markers.remove(mk)
                                 marker_removed = True
@@ -541,6 +648,12 @@ def main():
 
                 for box in input_boxes: box.handle_event(event)
                 for btn in running_buttons: btn.handle_event(event)
+                if event.type == pygame.FINGERDOWN:
+                    tap_ev = pygame.event.Event(pygame.MOUSEBUTTONDOWN, {'pos': pointer_pos, 'button': 1})
+                    for box in input_boxes:
+                        box.handle_event(tap_ev)
+                    for btn in running_buttons:
+                        btn.handle_event(tap_ev)
 
         screen.fill(COLOR_BG)
 
@@ -556,9 +669,16 @@ def main():
             for btn in setup_buttons: btn.draw(screen)
 
         elif current_state == STATE_RUNNING:
-            if not is_paused:
+            if is_rewinding:
+                if len(state_history) > 1:
+                    state_history.pop()
+                    restore_state(state_history[-1])
+                else:
+                    is_rewinding = False
+            elif not is_paused:
                 target.update(dt, time_accel)
                 fighter.update(dt, time_accel)
+                capture_state()
 
             draw_radar_grid(screen)
             
@@ -658,6 +778,7 @@ def main():
                 elif btn.text == "2x" and time_accel == 2: btn.set_active(True)
                 elif btn.text == "4x" and time_accel == 4: btn.set_active(True)
                 elif btn.text == "8x" and time_accel == 8: btn.set_active(True)
+                elif btn.text == "REW" and is_rewinding: btn.set_active(True)
                 else: btn.set_active(False)
                 btn.draw(screen)
 
